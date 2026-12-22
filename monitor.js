@@ -1,9 +1,12 @@
 const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
+const fs = require('fs');
 const path = require('path');
 
 // Support loading .env locally
 require('dotenv').config({ path: path.join(__dirname, '.env'), override: true });
+
+const SESSION_FILE = path.join(__dirname, 'session.json');
 
 const USERNAME = process.env.USERNAME;
 const PASSWORD = process.env.PASSWORD;
@@ -170,10 +173,39 @@ async function run() {
   });
 
   try {
+    // 0. Try to restore existing session to avoid triggering a new login email
+    if (fs.existsSync(SESSION_FILE)) {
+      console.log('[Monitor] Found cached session. Attempting to reuse...');
+      const context = await browser.newContext();
+      try {
+        const cookies = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf8'));
+        if (Array.isArray(cookies) && cookies.length > 0) {
+          await context.addCookies(cookies);
+          const restoredPage = await context.newPage();
+          await restoredPage.goto('https://fonixweb.szakrendelo16.hu/FonixWeb/Member/Appointment.aspx', { timeout: 30000 });
+          const currentUrl = restoredPage.url();
+          if (!currentUrl.includes('Default.aspx')) {
+            await restoredPage.waitForSelector('#ctl00_cphMaster_hlAppmtList', { state: 'attached', timeout: 10000 });
+            activeContext = context;
+            page = restoredPage;
+            console.log('[Monitor] Session restored successfully! (Skipped login)');
+          } else {
+            console.log('[Monitor] Cached session expired (redirected to Default.aspx). Proceeding to fresh login...');
+            await context.close().catch(() => {});
+          }
+        } else {
+          await context.close().catch(() => {});
+        }
+      } catch (restoreErr) {
+        console.warn('[Monitor] Could not restore cached session:', restoreErr.message);
+        await context.close().catch(() => {});
+      }
+    }
+
     // 1. Log in with retry mechanism (clean context per attempt + auth cookie verification)
     const maxLoginAttempts = 3;
 
-    for (let attempt = 1; attempt <= maxLoginAttempts; attempt++) {
+    for (let attempt = 1; !page && attempt <= maxLoginAttempts; attempt++) {
       console.log(`[Monitor] Login attempt ${attempt}/${maxLoginAttempts}...`);
       const context = await browser.newContext();
       const newPage = await context.newPage();
@@ -415,6 +447,15 @@ async function run() {
     console.error('[Monitor] Fatal error during scraping session:', err);
   } finally {
     if (activeContext) {
+      try {
+        const updatedCookies = await activeContext.cookies();
+        if (updatedCookies.some(c => c.name.toLowerCase().includes('auth'))) {
+          fs.writeFileSync(SESSION_FILE, JSON.stringify(updatedCookies), 'utf8');
+          console.log('[Monitor] Session cookies saved for next run.');
+        }
+      } catch (saveErr) {
+        console.warn('[Monitor] Failed to save session cookies:', saveErr.message);
+      }
       await activeContext.close().catch(() => {});
     }
     await browser.close().catch(() => {});

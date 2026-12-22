@@ -26,6 +26,14 @@ jobs:
       - name: Install Playwright Chromium Browser
         run: npx playwright install chromium
 
+      - name: Restore FőnixWeb session
+        uses: actions/cache/restore@v4
+        with:
+          path: session.json
+          key: fonix-session-${{ github.run_id }}
+          restore-keys: |
+            fonix-session-
+
       - name: Run Appointment Monitor
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -34,3 +42,10 @@ jobs:
           USERNAME: ${{ secrets.USERNAME }}
           PASSWORD: ${{ secrets.PASSWORD }}
         run: node monitor.js
+
+      - name: Save FőnixWeb session
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: session.json
+          key: fonix-session-${{ github.run_id }}
